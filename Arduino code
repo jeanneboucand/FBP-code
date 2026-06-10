@@ -1,0 +1,612 @@
+#include <SPI.h>
+#include <Adafruit_PN532.h>
+#include <Adafruit_NeoPixel.h>
+#include "Arduino.h"
+#include "DFRobotDFPlayerMini.h"
+
+// LED ring
+#define LED_PIN 5
+#define NUM_LEDS 60
+#define NUM_SECTIONS 3
+
+Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
+
+const int LEDS_PER_SECTION = NUM_LEDS / NUM_SECTIONS;
+
+// Button
+#define BUTTON_PIN 4
+#define BUTTON_LED 21
+
+bool songPlaying = false;
+bool lastButtonState = HIGH;
+
+// NFC readers
+#define PN532_SCK 18
+#define PN532_MISO 19
+#define PN532_MOSI 23
+
+#define PN532_SS_0 33
+#define PN532_SS_1 32
+#define PN532_SS_2 25
+
+Adafruit_PN532 nfc0(PN532_SCK, PN532_MISO, PN532_MOSI, PN532_SS_0);
+Adafruit_PN532 nfc1(PN532_SCK, PN532_MISO, PN532_MOSI, PN532_SS_1);
+Adafruit_PN532 nfc2(PN532_SCK, PN532_MISO, PN532_MOSI, PN532_SS_2);
+
+// States
+bool prev0 = false;
+bool prev1 = false;
+bool prev2 = false;
+
+// prevent duplicates in sequence
+String lastName0 = "";
+String lastName1 = "";
+String lastName2 = "";
+
+// prevent duplicates in sequence
+String tagName0 = "";
+String tagName1 = "";
+String tagName2 = "";
+
+bool locked0 = false;
+bool locked1 = false;
+bool locked2 = false;
+
+// final generated sentence
+String songLine = "";
+
+// DFplayer mini
+// HardwareSerial DFSerial(1);
+// DFRobotDFPlayerMini myDFPlayer;
+
+void setup() {
+
+  Serial.begin(115200);
+  delay(1000);
+
+  Serial.println("[DEBUG] Starting 3x PN532 SPI");
+
+  // button setup
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  pinMode(BUTTON_LED, LOW);
+  // DFplayer setup
+  // DFSerial.begin(9600, SERIAL_8N1, 21, 22);
+
+  // if (!myDFPlayer.begin(DFSerial)) {
+  //   Serial.println("[DEBUG] Unable to begin:");
+  //   while (true) {
+  //     delay(10);
+  //   }
+  // }
+
+  // Serial.println("DFPlayer Mini online.");
+  // myDFPlayer.volume(30);
+
+  // LED setup
+  strip.begin();
+  strip.clear();
+  strip.show();
+
+  // NFC setup
+  pinMode(PN532_SS_0, OUTPUT);
+  pinMode(PN532_SS_1, OUTPUT);
+  pinMode(PN532_SS_2, OUTPUT);
+
+  digitalWrite(PN532_SS_0, HIGH);
+  digitalWrite(PN532_SS_1, HIGH);
+  digitalWrite(PN532_SS_2, HIGH);
+
+  nfc0.begin();
+
+  if (nfc0.getFirmwareVersion()) {
+    Serial.println("[DEBUG] Reader 0 OK");
+    nfc0.SAMConfig();
+  } else {
+    Serial.println("[DEBUG] Reader 0 FAILED");
+  }
+
+  nfc1.begin();
+
+  if (nfc1.getFirmwareVersion()) {
+    Serial.println("[DEBUG] Reader 1 OK");
+    nfc1.SAMConfig();
+  } else {
+    Serial.println("[DEBUG] Reader 1 FAILED");
+  }
+
+  nfc2.begin();
+
+  if (nfc2.getFirmwareVersion()) {
+    Serial.println("[DEBUG] Reader 2 OK");
+    nfc2.SAMConfig();
+  } else {
+    Serial.println("[DEBUG] Reader 2 FAILED");
+  }
+
+  Serial.println("[DEBUG] Ready!");
+}
+
+void loop() {
+
+if (Serial.available()) {
+
+  String msg = Serial.readStringUntil('\n');
+  msg.trim();
+
+  if (msg == "DOWNLOAD_COMPLETE") {
+    songPlaying = false; 
+    listen();
+    strip.show();
+  }
+}
+
+  uint8_t uid0[7], uid1[7], uid2[7];
+  uint8_t len0, len1, len2;
+
+  bool r0 = nfc0.readPassiveTargetID(
+    PN532_MIFARE_ISO14443A,
+    uid0,
+    &len0,
+    50
+  );
+
+  bool r1 = nfc1.readPassiveTargetID(
+    PN532_MIFARE_ISO14443A,
+    uid1,
+    &len1,
+    50
+  );
+
+  bool r2 = nfc2.readPassiveTargetID(
+    PN532_MIFARE_ISO14443A,
+    uid2,
+    &len2,
+    50
+  );
+
+  // Event when first module detects reading
+  if (r0 && !prev0) {
+
+    String name = tagName(uid0, len0);
+
+    if (name != lastName0) {
+
+      songLine += name;
+      songLine += " and ";
+
+      Serial.print("[DEBUG] Added: ");
+      Serial.println(name);
+
+      lastName0 = name;
+      locked0 = true;      
+
+      setSection(2, 50, 15, 0);
+      strip.show();
+    }
+  }
+
+  // if (!r0) {
+  //   lastName0 = "";
+  // }
+
+  prev0 = r0;
+
+  // Event when second module detects reading
+  if (r1 && !prev1) {
+
+    String name = tagName(uid1, len1);
+
+    if (name != lastName1) {
+
+      songLine += name;
+      songLine += " and ";
+
+      Serial.print("[DEBUG] Added: ");
+      Serial.println(name);
+
+      lastName1 = name;
+      locked1 = true;
+      setSection(1, 50, 15, 0);
+      strip.show();
+    }
+  }
+
+  // if (!r1) {
+  //   lastName1 = "";
+  // }
+
+  prev1 = r1;
+
+  // Event when third module detects reading
+  if (r2 && !prev2) {
+
+    String name = tagName(uid2, len2);
+
+    if (name != lastName2) {
+
+      songLine += name;
+      songLine += " and ";
+
+      Serial.print("[DEBUG] Added: ");
+      Serial.println(name);
+
+      lastName2 = name;
+      locked2 = true;
+      setSection(0, 50, 15, 0);
+      strip.show();
+    }
+  }
+
+  // if (!r2) {
+  //   lastName2 = "";
+  // }
+
+  prev2 = r2;
+
+if (locked0 && locked1 && locked2) {
+    blink();
+    digitalWrite(BUTTON_PIN, HIGH); // LED of the button on    
+}
+
+
+  // --------------------------------BUTTON SECTION-----------------------------
+  // button pressed (from high to low), print the prompt, state = song playing
+  // button pressed again (from low to high), restart, state = collecting prompts
+
+  bool buttonState = digitalRead(BUTTON_PIN);
+
+  if (buttonState == LOW && lastButtonState == HIGH) {
+    digitalWrite(BUTTON_PIN, HIGH); // LED of the button on
+
+    if (songLine.length() > 0) {
+
+      Serial.print("SONG:");
+      Serial.println(songLine);
+
+      Serial.println("[DEBUG] Song sent");
+
+      songPlaying = true;
+    }
+
+  } else if (buttonState == HIGH && lastButtonState == LOW) {
+    digitalWrite(BUTTON_PIN, LOW); // LED of the button off
+
+    Serial.println("RESTART");
+
+    songPlaying = false;
+
+    songLine = "";
+
+    locked0 = false;
+    locked1 = false;
+    locked2 = false;
+
+    clearStrip();
+    strip.show();
+  }
+
+  lastButtonState = buttonState;
+
+if (songPlaying == true){
+ theaterChase(50, 15, 0, 10);
+}
+
+}
+// -------------------------------LED FUNCTIONS------------------------------
+// the LED functions below allow for a smooth feedback to inhance user interaction
+// The LED ring is split into 3 parts that match the position of the NFC modules
+
+void setSection(int section, int r, int g, int b) {
+
+  int startLED = section * LEDS_PER_SECTION;
+  int endLED = startLED + LEDS_PER_SECTION;
+
+  for (int i = startLED; i < endLED; i++) {
+
+    strip.setPixelColor(
+      i,
+      strip.Color(r, g, b)
+    );
+  }
+}
+
+void clearStrip() {
+
+  for (int i = 0; i < NUM_LEDS; i++) {
+
+    strip.setPixelColor(i, 0);
+  }
+}
+
+void blink() {
+
+  static int brightness = 10;
+  static int fadeAmount = 1;
+
+  // scale base orange color (50, 15, 0)
+  int r = (50 * brightness) / 70;
+  int g = (15 * brightness) / 70;
+  int b = 0;
+
+  for (int i = 0; i < NUM_LEDS; i++) {
+    strip.setPixelColor(i, strip.Color(r, g, b));
+  }
+
+  strip.show();
+
+  brightness += fadeAmount;
+
+  if (brightness <= 10 || brightness >= 70) {
+    fadeAmount = -fadeAmount;
+  }
+
+  delay(5); 
+}
+
+void theaterChase(int r, int g, int b, int wait) {
+
+  for(int i=0; i<strip.numPixels(); i++) { // For each pixel in strip...        //  Set pixel's color (in RAM)
+    // strip.setPixelColor(i, 0);   
+    delay(wait);
+    strip.setPixelColor(i, r, g, b);                          //  Update strip to match
+    strip.show();  
+  }
+}
+
+void listen() {
+
+  static int pos = 0;
+
+  for (int i = 0; i < NUM_LEDS; i++) {
+
+    int distance = abs(i - pos);
+
+    // wrap around ring
+    if (distance > NUM_LEDS / 2) {
+      distance = NUM_LEDS - distance;
+    }
+
+    // brightness falls off from pulse center
+    int brightness = max(0, 255 - distance * 40);
+
+    int r = (50 * brightness) / 255;
+    int g = (15 * brightness) / 255;
+
+    strip.setPixelColor(i, strip.Color(r, g, 0));
+  }
+
+  strip.show();
+
+  pos++;
+
+  if (pos >= NUM_LEDS) {
+    pos = 0;
+  }
+
+  delay(20);
+}
+
+String tagName(uint8_t *uid, uint8_t len) {
+
+// --------------------------- EMOTIONS -------------------------
+
+// Sadness:
+if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x46 &&
+    uid[2] == 0x86 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Sad = Calm, sad music with long notes, harp, very soft drums and slow violin solos";
+}
+// happiness:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xE6 &&
+    uid[2] == 0x3E &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Happy = Lively and light melody with piano, flute, rolling drums, tambourine and clarinet";
+  }
+
+// Love:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x36 &&
+    uid[2] == 0x4C &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Love = Saxophone and piano play jazzy, flirty tones with violin, cello and harp playing a magical melody in the background";
+  }
+
+// Hug:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x56 &&
+    uid[2] == 0x17 &&
+    uid[3] == 0x2A &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Hug = warm melody with violin and contrabass";
+  }
+
+// Anger:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x46 &&
+    uid[2] == 0x51 &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Anger = Electronic and chaotic electric guitar and drums, with some dissonant notes";
+  }
+// ----------------------------- ANIMALS --------------------------------
+// Cat:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x56 &&
+    uid[2] == 0x76 &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Cat = Elegant violin with purring drums";
+  }
+
+// Dog:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x46 &&
+    uid[2] == 0x5B &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Dog = Banjo and bass guitar with rhythmic drums";
+  }
+
+// Mouse:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xD6 &&
+    uid[2] == 0x79 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Mouse = String plucking violin and small high pitched notes on harp";
+  }
+
+// Rabbit:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x76 &&
+    uid[2] == 0xD8 &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Bunny = jumpy harp, violin and flute playing high fast notes";
+  }
+
+// Elephant:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x26 &&
+    uid[2] == 0x41 &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Elephant = Regular bass drums and explosive trumpet ";
+  }
+
+// --------------------------- OBJECTS ----------------------------
+
+// Car:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xF6 &&
+    uid[2] == 0x5F &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Car = motor purring sound in the background";
+  }
+
+// Book:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x16 &&
+    uid[2] == 0x7E &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Book = book pages flicking sound";
+  }
+
+// Sewing machine:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xC6 &&
+    uid[2] == 0x64 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Sewing = regular sewing machine sound in the background";
+  }
+
+// Flowers:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x16 &&
+    uid[2] == 0x4D &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Flowers = happy notes on violin and harp";
+  }
+
+// Bike:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x06 &&
+    uid[2] == 0xE1 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Bike = occasional bike ring and light feeling";
+  }
+
+// Gardening tool:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xC6 &&
+    uid[2] == 0x42 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Garden = birds chirping in background";
+  }
+
+// Dinner:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0xE6 &&
+    uid[2] == 0x50 &&
+    uid[3] == 0x28 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "Dinner = cutlery on boards sounds";
+  }
+
+// TV:
+  if (len == 7 &&
+    uid[0] == 0x5A &&
+    uid[1] == 0x66 &&
+    uid[2] == 0xFA &&
+    uid[3] == 0x29 &&
+    uid[4] == 0x12 &&
+    uid[5] == 0x41 &&
+    uid[6] == 0x89) {
+  return "TV = buzzing sounds";
+  }
+
+
+  return "?";
+}
