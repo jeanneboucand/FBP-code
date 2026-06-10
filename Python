@@ -1,0 +1,199 @@
+import serial
+import requests
+import time
+import threading
+import pygame
+
+# ---------------- SERIAL ----------------
+ser = serial.Serial('COM4', 115200, timeout=0.1)
+
+# ---------------- AUDIO ----------------
+pygame.mixer.init()
+
+# IMPORTANT: keys must match EXACTLY what Arduino sends (case-sensitive)
+sound_map = {
+    "Anger": "SoundEffects/ANGER.wav",
+    "Bike": "SoundEffects/BIKE.wav",
+    "Book": "SoundEffects/BOOK.wav",
+    "Bunny": "SoundEffects/BUNNY.wav",
+    "Car": "SoundEffects/CAR.wav",
+    "Cat": "SoundEffects/CAT.wav",
+    "Dinner": "SoundEffects/DINNER.wav",
+    "Dog": "SoundEffects/DOG.wav",
+    "Elephant": "SoundEffects/ELEPHANT.wav",
+    "Flowers": "SoundEffects/FLOWERS.wav",
+    "Garden": "SoundEffects/GARDEN.wav",
+    "Happy": "SoundEffects/HAPPY.wav",
+    "Hug": "SoundEffects/HUG.wav",
+    "Love": "SoundEffects/LOVE.wav",
+    "Mouse": "SoundEffects/MOUSE.wav",
+    "Sad": "SoundEffects/SAD.wav",
+    "Sewing": "SoundEffects/SEWING.wav",
+    "TV": "SoundEffects/TV.wav"
+}
+
+# fallback safety (prevents crash)
+default_sound = "SoundEffects/DEFAULT.wav"
+
+def play_sound(name):
+    def _play():
+        try:
+            path = sound_map.get(name, default_sound)
+            pygame.mixer.music.load(path)
+            pygame.mixer.music.play()
+        except Exception as e:
+            print("Sound error:", e)
+
+    threading.Thread(target=_play, daemon=True).start()
+
+# ---------------- SUNO API ----------------
+API_KEY = "b33f1e5f6f6e42df081ff6bd3e42afca"
+
+headers = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json"
+}
+
+generate_url = "https://api.sunoapi.org/api/v1/generate"
+status_url_base = "https://api.sunoapi.org/api/v1/generate/record-info?taskId="
+
+# ---------------- STATE ----------------
+prompt_parts = []
+last_prompt = ""
+generating = False
+
+print("READY - waiting for Arduino...")
+
+# ---------------- MAIN LOOP ----------------
+while True:
+
+    try:
+        line = ser.readline().decode(errors="ignore").strip()
+
+        if not line:
+            continue
+
+        print("RX:", line)
+
+        # ---------------- RESET ----------------
+        if line == "RESTART":
+            print("RESET RECEIVED")
+            pygame.mixer.music.stop()
+            prompt_parts = []
+            last_prompt = ""
+            generating = False
+            continue
+
+        # ---------------- SONG TRIGGER ----------------
+        if "Song sent" in line:
+
+            song = " and ".join(prompt_parts).strip()
+
+            if not song or song == last_prompt:
+                continue
+
+            if generating:
+                continue
+
+            generating = True
+            last_prompt = song
+
+            print("\nFINAL PROMPT:", song)
+
+            payload = {
+                "customMode": True,
+                "instrumental": True,
+                "model": "V4",
+                "prompt": song,
+                "callBackUrl": "https://example.com/callback"
+            }
+
+            r = requests.post(generate_url, headers=headers, json=payload)
+            result = r.json()
+
+            print("SUNO RESPONSE:", result)
+
+            if result.get("code") != 200:
+                print("Generation failed")
+                generating = False
+                continue
+
+            task_id = result["data"]["taskId"]
+            print("TASK ID:", task_id)
+
+            # ---------------- POLLING ----------------
+            while True:
+
+                status = requests.get(
+                    status_url_base + task_id,
+                    headers=headers
+                ).json()
+
+                try:
+                    state = status["data"]["status"]
+                    print("STATUS:", state)
+
+                    if state == "SUCCESS":
+
+                        audio_url = status["data"]["response"]["sunoData"][0]["audioUrl"]
+                        print("AUDIO URL:", audio_url)
+
+                        audio = requests.get(audio_url)
+
+                        filename = f"song_{task_id}.mp3"
+                        with open(filename, "wb") as f:
+                            f.write(audio.content)
+
+                        print("DOWNLOADED:", filename)
+                       	ser.write(b"DOWNLOAD_COMPLETE\n")
+                        pygame.mixer.music.load(filename)
+                        pygame.mixer.music.play()
+                        ser.write(b"DOWNLOAD_COMPLETE\n")
+
+                        break
+
+                    elif state == "FAILED":
+                        print("FAILED")
+                        break
+
+                except Exception as e:
+                    print("Waiting...", e)
+
+                time.sleep(3)
+
+            generating = False
+
+            continue
+
+        # ---------------- DEBUG ADDED EVENT ----------------
+        if "[DEBUG] Added:" in line:
+
+            try:
+                content = line.replace("[DEBUG] Added:", "").strip()
+
+                if "=" in content:
+                    name, prompt = content.split("=", 1)
+                    name = name.strip()
+                    prompt = prompt.strip()
+                else:
+                    name = content.strip()
+                    prompt = content.strip()
+
+                print("NAME:", name)
+                print("PROMPT:", prompt)
+
+                # play sound immediately
+                if name in sound_map:
+                    play_sound(name)
+
+                # build SUNO prompt
+                prompt_parts.append(prompt)
+
+            except Exception as e:
+                print("Parse error:", e)
+
+            continue
+
+    except Exception as e:
+        print("ERROR:", e)
+        time.sleep(1)
